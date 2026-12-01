@@ -445,3 +445,30 @@ def congestion_is_locked(conn: sqlite3.Connection, period_id: int) -> bool:
         "SELECT locked FROM congestion_locks WHERE period_id=?", (period_id,)
     ).fetchone()
     return bool(row and row["locked"] == 1)
+
+
+def try_acquire_mutex(
+    conn: sqlite3.Connection, lock_key: str, holder: str, ttl_seconds: int = 300
+) -> bool:
+    """原子占位：同键已有未过期持锁即败，过期锁可顶。单语句裁决，并发无双成。"""
+    from datetime import datetime, timedelta
+
+    now = now_iso()
+    cutoff = (datetime.now() - timedelta(seconds=ttl_seconds)).isoformat(
+        timespec="seconds"
+    )
+    cur = conn.execute(
+        """INSERT OR REPLACE INTO row_locks(lock_key,holder,acquired_at,ttl_seconds)
+           SELECT ?,?,?,?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM row_locks WHERE lock_key=? AND acquired_at>=?
+           )""",
+        (lock_key, holder, now, ttl_seconds, lock_key, cutoff),
+    )
+    return cur.rowcount == 1
+
+
+def release_mutex(conn: sqlite3.Connection, lock_key: str, holder: str) -> None:
+    conn.execute(
+        "DELETE FROM row_locks WHERE lock_key=? AND holder=?", (lock_key, holder)
+    )

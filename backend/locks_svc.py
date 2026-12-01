@@ -7,7 +7,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from auth import AuthHeader, require_dispatcher, require_user
-from db import connect, now_iso, write_audit
+from db import connect, release_mutex, try_acquire_mutex, write_audit
 
 router = APIRouter(tags=["locks"])
 
@@ -31,26 +31,19 @@ def list_locks(authorization: AuthHeader):
 def acquire(body: LockIn, authorization: AuthHeader):
     user = require_dispatcher(authorization)
     with connect() as conn:
-        busy = conn.execute(
-            "SELECT holder FROM row_locks WHERE lock_key=?", (body.lock_key,)
-        ).fetchone()
-        if busy and busy["holder"] != user:
+        if not try_acquire_mutex(conn, body.lock_key, user, body.ttl_seconds):
+            busy = conn.execute(
+                "SELECT holder FROM row_locks WHERE lock_key=?", (body.lock_key,)
+            ).fetchone()
             write_audit(
                 conn,
                 user,
                 "争用失败",
                 body.lock_key,
-                {"holder": busy["holder"]},
+                {"holder": busy["holder"] if busy else None},
             )
             conn.commit()
             raise HTTPException(409, "资源已被占用")
-        conn.execute(
-            """INSERT INTO row_locks(lock_key,holder,acquired_at,ttl_seconds)
-               VALUES (?,?,?,?)
-               ON CONFLICT(lock_key) DO UPDATE SET holder=excluded.holder,
-                 acquired_at=excluded.acquired_at, ttl_seconds=excluded.ttl_seconds""",
-            (body.lock_key, user, now_iso(), body.ttl_seconds),
-        )
         write_audit(conn, user, "获取锁", body.lock_key, {})
         conn.commit()
     return {"lock_key": body.lock_key, "holder": user}
@@ -67,7 +60,7 @@ def release(body: LockIn, authorization: AuthHeader):
             return {"released": False}
         if row["holder"] != user:
             raise HTTPException(403, "非锁持有人不可释放")
-        conn.execute("DELETE FROM row_locks WHERE lock_key=?", (body.lock_key,))
+        release_mutex(conn, body.lock_key, user)
         write_audit(conn, user, "释放锁", body.lock_key, {})
         conn.commit()
     return {"released": True}

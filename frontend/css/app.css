@@ -303,6 +303,17 @@ select {
   color: var(--danger);
 }
 
+.pill.violation {
+  border-color: var(--danger);
+  color: #fff;
+  background: var(--danger);
+}
+
+.pill.ok {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* 申报曲线 */
 .bid-grid {
   display: grid;
